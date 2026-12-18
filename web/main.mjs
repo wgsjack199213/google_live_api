@@ -32,6 +32,9 @@ export function mount(doc, config, devices = {}) {
   const get = id => doc.getElementById(id);
   const draw = devices.draw ?? previewCanvas(get("video"));
   const audio = get("audio");
+  const playback = get("playback");
+  const memoryStatus = get("memoryStatus");
+  let memoryOwner, saveMessage = "", recallMessage = "";
   let controller, source, latest, phase = "idle", mic, timer, started, lost = false;
   drawWave(doc);
   get("config").textContent = config.configured ? "已配置 API Key" : "未配置 API Key";
@@ -49,8 +52,8 @@ export function mount(doc, config, devices = {}) {
     get("status").classList.toggle("live", live);
     get("source").hidden = !latest;
     get("source").textContent = source === "rtsp" ? "RTSP" : "MacBook";
-    get("video").hidden = !latest;
-    get("empty").hidden = !!latest;
+    get("video").hidden = !latest || !!playback.firstElementChild;
+    get("empty").hidden = !!latest || !!playback.firstElementChild;
     get("prompt").textContent = error ? "请重新选择视频源" : lost ? "画面中断" : source ? "正在获取画面…" : "选择视频源，开始预览";
     get("detail").textContent = error || (lost
       ? source === "rtsp" ? "正在重连原摄像头，请检查网络和 RTSP 地址" : "请检查摄像头，停止后重新选择"
@@ -71,6 +74,26 @@ export function mount(doc, config, devices = {}) {
     get("message").textContent = config.configured ? error : "请在 .env 配置 Google API Key 并重启，当前仅可预览。";
   }
 
+  function reportMemory(name, result) {
+    if (name === "save_memory") {
+      saveMessage = {
+        pending: "正在保存记忆…",
+        saved: `记忆已保存 · ${result.frame_count} 帧`,
+        partial: `已保存不完整片段 · ${result.frame_count}/${result.target} 帧`,
+      }[result.status] ?? "记忆保存失败";
+    } else {
+      recallMessage = {
+        pending: "正在查找记忆…",
+        playing: "记忆回放 · 左侧实时 / 右侧历史",
+        not_found: "没有找到匹配的记忆",
+        completed: `记忆回放完成 · ${result.frames_sent} 帧`,
+        interrupted: "记忆回放已中断",
+        timeout: "记忆回放超时",
+      }[result.status] ?? "记忆回放失败";
+    }
+    memoryStatus.textContent = [saveMessage, recallMessage].filter(Boolean).join("　");
+  }
+
   function close(message = "") {
     controller?.abort();
     clearInterval(timer);
@@ -79,6 +102,9 @@ export function mount(doc, config, devices = {}) {
     controller = source = latest = mic = started = null;
     lost = false;
     draw(null);
+    playback.replaceChildren();
+    recallMessage = "";
+    memoryStatus.textContent = saveMessage;
     get("captions").replaceChildren();
     get("clock").textContent = "00:00";
     render(message);
@@ -86,6 +112,8 @@ export function mount(doc, config, devices = {}) {
 
   async function select(id) {
     close();
+    memoryOwner = null;
+    memoryStatus.textContent = saveMessage = "";
     controller = new AbortController();
     const {signal} = controller;
     source = id;
@@ -143,6 +171,7 @@ export function mount(doc, config, devices = {}) {
   async function start() {
     if (!controller || phase !== "preview" || !latest) return;
     const {signal} = controller;
+    memoryOwner = signal;
     phase = "connecting";
     render();
     try {
@@ -161,6 +190,20 @@ export function mount(doc, config, devices = {}) {
         signal,
         connect: connector(stream, audio, signal, onStatus),
         frame: () => latest,
+        memory: config.memory,
+        onPlayback(canvas) {
+          if (signal.aborted) return;
+          if (canvas) {
+            playback.replaceChildren(canvas);
+            reportMemory("recall_memory", {status: "playing"});
+          } else playback.replaceChildren();
+          render();
+        },
+        onMemory(name, result) {
+          // A pending local save can finish after hangup, but never update a new preview.
+          if (memoryOwner !== signal || (signal.aborted && name !== "save_memory")) return;
+          reportMemory(name, result);
+        },
         onCaption: showCaptions,
         onStatus,
       });

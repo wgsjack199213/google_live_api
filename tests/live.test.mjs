@@ -3,6 +3,86 @@ import assert from "node:assert/strict";
 import { Captions, runCall, VideoSender } from "../web/live.mjs";
 import { openCamera, openRTSP } from "../web/media.mjs";
 
+test("a save call uploads an independent live JPEG once, without blocking audio", async t => {
+  t.mock.timers.enable({apis: ["setInterval", "setTimeout"]});
+  const controller = new AbortController();
+  const sent = [], uploads = [], played = [], logs = [];
+  let pixels = "original";
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const frame = () => ({time: now, jpeg: () => btoa(pixels)});
+  t.mock.method(globalThis, "fetch", async (url, {body}) => {
+    if (url === "/api/log") {
+      logs.push(JSON.parse(body));
+      throw new Error("offline log endpoint");
+    }
+    uploads.push([url, body]);
+    return Response.json({status: "partial", id: "abc", offsets: [-100], target: 10});
+  });
+  const event = {event_type: "function_call", name: "save_memory", call_id: "1", arguments: {keywords: ["钥匙"]}};
+  const session = {
+    async *receive() {
+      now = 1000;
+      t.mock.timers.tick(1000);
+      now = 1100;
+      pixels = "changed";
+      yield {...event, arguments: {...event.arguments, token: "private"}, data: "private"};
+      yield event;
+      yield {event_type: "output.audio.append", data: "pcm"};
+      now = 3100;
+      t.mock.timers.tick(2000);
+      await new Promise(resolve => setImmediate(resolve));
+      controller.abort();
+    },
+    send: e => sent.push(e), async cancel() {},
+  };
+  await runCall({
+    signal: controller.signal, connect: async () => ({id: "test", session,
+      openAudio: () => ({play: data => played.push(data), close() {}})}),
+    frame: () => now > 1100 ? null : frame(), onStatus() {}, onCaption() {},
+    memory: {before: 8, after: 2},
+  });
+  assert.deepEqual(played, ["pcm"]);
+  assert.equal(uploads.length, 1);
+  const [[url, body]] = uploads;
+  assert.equal(url, "/api/memory/save");
+  assert.deepEqual(JSON.parse(body.get("metadata")).offsets, [-100]);
+  assert.equal(await body.get("frame").text(), "original");
+  assert.deepEqual(sent.filter(e => e.event_type === "function_result"), [{
+    event_type: "function_result", call_id: "1", name: "save_memory", is_error: false,
+    result: {status: "partial", memory_id: "abc", frame_count: 1, target: 10},
+  }]);
+  assert.deepEqual(logs.filter(e => e.event_type.startsWith("function_")), [
+    event, {...sent.find(e => e.event_type === "function_result"), delivery: "sent", elapsed_ms: 2000},
+  ]);
+  assert.doesNotMatch(JSON.stringify(logs), /private|original|pcm/);
+});
+
+test("logs distinguish tool failure from inability to deliver its reply", async t => {
+  const logs = [];
+  t.mock.method(globalThis, "fetch", async (_, {body}) => {
+    logs.push(JSON.parse(body));
+    return new Response(null, {status: 204});
+  });
+  const controller = new AbortController();
+  const session = {
+    async *receive() {
+      yield {event_type: "function_call", call_id: "empty", name: "save_memory", arguments: {keywords: ["钥匙"]}};
+      await new Promise(resolve => setImmediate(resolve));
+      controller.abort();
+    },
+    send() { throw new Error("sensitive network detail"); },
+    detach() {}, async cancel() {},
+  };
+  await runCall({signal: controller.signal, connect: async () => ({id: "test", session}),
+    memory: {before: 2, after: 0}, frame: () => null, onStatus() {}, onCaption() {}});
+  const result = logs.find(e => e.event_type === "function_result");
+  assert.equal(result.is_error, true);
+  assert.equal(result.result.status, "failed");
+  assert.equal(result.delivery, "send_failed");
+  assert.doesNotMatch(JSON.stringify(logs), /sensitive/);
+});
+
 test("overlapping captions retain the speaker and discard interim text", () => {
   const captions = new Captions();
   const emit = (id, kind, data) => captions.update({
@@ -83,6 +163,28 @@ test("reconnect uses the original interaction, and hangup releases the transport
     onStatus() {}, onCaption() {}, frame: () => null,
   });
   assert.deepEqual(calls, [undefined, "detach", "same", "cancel"]);
+});
+
+test("hangup stops sampling immediately and clears playback only once while the transport drains", async t => {
+  t.mock.timers.enable({apis: ["setInterval"]});
+  const controller = new AbortController();
+  const views = [];
+  let reads = 0;
+  const session = {
+    async *receive() {
+      controller.abort();
+      t.mock.timers.tick(2000);
+      return;
+    },
+    async cancel() {},
+  };
+  await runCall({
+    signal: controller.signal, connect: async () => ({id: "test", session}),
+    onStatus() {}, onCaption() {}, onPlayback: canvas => views.push(canvas),
+    frame() { reads++; return null; },
+  });
+  assert.equal(reads, 0);
+  assert.deepEqual(views, [null]);
 });
 
 test("WebSocket calls play Google PCM and release audio on disconnect", async () => {

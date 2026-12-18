@@ -22,6 +22,7 @@
     <section class="studio" aria-label="通话">
       <div class="screen">
         <canvas id="video" hidden aria-label="摄像头画面"></canvas>
+        <div id="playback" aria-label="左侧实时画面，右侧记忆回放"></div>
         <div id="empty">
           <svg id="wave" viewBox="0 0 800 200" preserveAspectRatio="none" aria-hidden="true">
             <defs>
@@ -79,8 +80,9 @@
     </aside>
   </main>
   <footer>
+    <p id="memoryStatus" role="status"></p>
     <p id="message" role="alert"></p>
-    <p>开始通话后，麦克风声音和所选画面将发送给 Google。请先征得现场人员同意。</p>
+    <p>通话音视频会发送给 Google。记忆工具会在本机保存画面和关键词，回放画面也会发送给 Google。请先征得现场人员同意。</p>
   </footer>
   <audio id="audio" autoplay></audio>
   <script type="module">

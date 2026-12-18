@@ -5,6 +5,52 @@ import {parseHTML} from "linkedom";
 import {mount} from "../web/main.mjs";
 import {CallError} from "../web/live.mjs";
 
+test("memory notice, configured window and playback are separate from camera capture", async () => {
+  const {document} = parseHTML(await readFile("web/index.html", "utf8"));
+  const get = id => document.getElementById(id);
+  const memory = {before: 5, after: 1};
+  let call, display;
+  const close = mount(document, {configured: true, rtsp: true, memory}, {
+    draw: image => image && {time: performance.now(), source: image},
+    camera: (_, show) => { display = show; show("camera"); },
+    microphone: async () => ({getAudioTracks: () => [{enabled: true}]}),
+    run: async args => {
+      call = args;
+      args.onStatus("live");
+      await new Promise(resolve => args.signal.addEventListener("abort", resolve));
+    },
+  });
+  try {
+    assert.match(document.querySelector("footer").textContent, /保存.*回放.*Google/);
+    get("camera").click();
+    get("start").click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(call.memory, memory);
+    const composite = document.createElement("canvas");
+    call.onMemory("recall_memory", {status: "pending"});
+    call.onPlayback(composite);
+    assert.match(get("memoryStatus").textContent, /回放/);
+    display("new original");
+    assert.equal(call.frame().source, "new original");
+    assert.ok(get("video").hidden);
+    assert.equal(get("playback").firstElementChild, composite);
+    call.onMemory("save_memory", {status: "partial", frame_count: 3, target: 6});
+    assert.match(get("memoryStatus").textContent, /不完整.*3\/6/);
+    display(null);
+    assert.ok(get("empty").hidden);
+    display("resumed");
+    call.onPlayback(null);
+    assert.equal(get("video").hidden, false);
+    call.onMemory("recall_memory", {status: "pending"});
+    close();
+    assert.doesNotMatch(get("memoryStatus").textContent, /正在/);
+    call.onPlayback(composite);
+    assert.equal(get("playback").childElementCount, 0);
+  } finally {
+    close();
+  }
+});
+
 test("captions follow new text only while the reader is at the bottom", async t => {
   const {document} = parseHTML(await readFile("web/index.html", "utf8"));
   const get = id => document.getElementById(id);

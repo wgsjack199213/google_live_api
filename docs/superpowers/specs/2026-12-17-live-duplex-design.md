@@ -1,5 +1,7 @@
 # Mac 本地 Gemini Live Duplex 对话
 
+> 此文记录初版通话。有关画面保存、会话提示词、工具和视频发送方式的变更，以[视觉记忆设计](2026-12-18-duplex-visual-memory-design.md)为准。
+
 ## 使用流程
 
 运行 `python app.py`，默认在 `127.0.0.1:8765` 提供中文网页并自动打开浏览器。使用 macOS 上的 Chrome 验收。一次只使用一个页面、一个视频源。`archive/` 中的旧脚本不参与运行。安装、配置和日志说明见 [README](../../../README.md)。

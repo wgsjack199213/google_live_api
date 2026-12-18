@@ -128,6 +128,46 @@ export function openRTSP(signal, display, createSocket = previewSocket, decode =
   }, {once: true});
 }
 
+function encode(canvas, limit, qualities) {
+  for (const quality of qualities) {
+    const data = canvas.toDataURL("image/jpeg", quality).split(",")[1];
+    if (data?.length <= limit) return data;
+  }
+}
+
+export function composeFrame(live, item, limit) {
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d", {alpha: false});
+  const progress = [item.index + 1, item.total].map(n => String(n).padStart(2, "0")).join("/");
+  const date = new Date(item.recordedAt).toLocaleDateString("sv-SE");
+  for (const width of [960, 768, 640]) {
+    const panel = width / 2;
+    const height = panel * 9 / 16;
+    canvas.width = width;
+    canvas.height = height;
+    const bar = Math.round(width / 32);
+    ctx.fillStyle = "#090d0e";
+    ctx.fillRect(0, 0, width, height);
+    function draw(source, x, label, color) {
+      if (source) {
+        const scale = Math.min(panel / source.width, (height - bar) / source.height);
+        const w = source.width * scale, h = source.height * scale;
+        ctx.drawImage(source, x + (panel - w) / 2, bar + (height - bar - h) / 2, w, h);
+      }
+      ctx.fillStyle = color;
+      ctx.fillRect(x, 0, panel, bar);
+      ctx.fillStyle = "#101315";
+      ctx.font = `bold ${Math.floor(bar * 0.68)}px sans-serif`;
+      ctx.fillText(label, x + 8, bar * 0.76, panel - 16);
+    }
+    draw(live, 0, live ? "LIVE" : "LIVE · NO SIGNAL", "#bdfa9f");
+    draw(item.image, panel, `MEMORY  ${date}  ${progress}`, "#ffc292");
+    const data = encode(canvas, limit, [0.8, 0.6, 0.4]);
+    if (data) return {canvas, data};
+  }
+  throw new Error("拼接画面过大");
+}
+
 export function previewCanvas(canvas) {
   const small = document.createElement("canvas");
   const ctx = canvas.getContext("2d", {alpha: false});
@@ -136,10 +176,7 @@ export function previewCanvas(canvas) {
     small.width = Math.round(canvas.width * ratio);
     small.height = Math.round(canvas.height * ratio);
     small.getContext("2d").drawImage(canvas, 0, 0, small.width, small.height);
-    for (const quality of [0.8, 0.6, 0.4, 0.2]) {
-      const data = small.toDataURL("image/jpeg", quality).split(",")[1];
-      if (data?.length <= limit) return data;
-    }
+    return encode(small, limit, [0.8, 0.6, 0.4, 0.2]);
   };
   return image => {
     if (!image) {
@@ -152,6 +189,6 @@ export function previewCanvas(canvas) {
     if (canvas.width !== width) canvas.width = width;
     if (canvas.height !== height) canvas.height = height;
     ctx.drawImage(image, 0, 0);
-    return {time: performance.now(), jpeg};
+    return {time: performance.now(), source: canvas, jpeg};
   };
 }

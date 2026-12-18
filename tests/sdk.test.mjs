@@ -2,6 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {CallError, connector, VideoSender} from "../web/live.mjs";
 
+async function memoryReply(session, sent) {
+  const reply = {event_type: "function_result", call_id: "offline", name: "recall_memory",
+    is_error: false, result: {status: "not_found"}};
+  await session.send(reply);
+  assert.deepEqual(sent.at(-1), reply);
+}
+
 function failedRTC(t, status = 200) {
   const rtc = globalThis.RTCPeerConnection;
   const ws = globalThis.WebSocket;
@@ -59,6 +66,7 @@ test("ICE failure reuses one interaction over WSS and waits for Google confirmat
   assert.equal(net.fetch.mock.callCount(), 2);
   await new VideoSender().tick(session, {time: 0, jpeg: () => "image"}, 0);
   assert.equal(net.sent.at(-1).event_type, "input.video.append");
+  await memoryReply(session, net.sent);
   await session.cancel();
   assert.ok(net.socket.closed);
 });
@@ -121,6 +129,7 @@ test("bundled Google SDK negotiates the WebRTC endpoint and sends video on event
     assert.deepEqual(requests[1][1], {offer_sdp: "offline-offer"});
     await new VideoSender().tick(session, {time: 0, jpeg: () => "demo"}, 0);
     assert.equal(sent[0].event_type, "input.video.append");
+    await memoryReply(session, sent);
   } finally {
     await session.cancel();
   }

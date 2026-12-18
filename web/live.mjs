@@ -1,5 +1,6 @@
 import {GoogleGenAI, InteractionWebRTCTransport} from "./genai.js";
-import {socketAudio} from "./media.mjs";
+import {composeFrame, socketAudio} from "./media.mjs";
+import {executeTool, FrameBuffer, MemoryPlayer} from "./memory.mjs";
 
 const CONNECT_TIMEOUT_MS = 10_000;
 
@@ -39,19 +40,38 @@ export class VideoSender {
   lastFrame = -Infinity;
   sending = false;
 
+  constructor(player) {
+    this.player = player;
+  }
+
   async tick(session, frame, now = performance.now()) {
     const {dataChannel, peerConnection} = session.transport ?? {};
-    if (this.sending || !frame || frame.time <= this.lastFrame || now - frame.time > 1500 ||
-        now - this.lastSent < 1000) return;
+    if (this.sending || now - this.lastSent < 1000) return;
     if (session.transport && (dataChannel?.readyState !== "open" || dataChannel.bufferedAmount > 0)) return;
+    const item = this.player?.current;
+    const fresh = frame && now - frame.time <= 1500;
+    if (!item && (this.player?.playing || !fresh || frame.time <= this.lastFrame)) return;
+    const event = {event_type: "input.video.append", mime_type: "image/jpeg", data: ""};
     const limit = Math.min(peerConnection?.sctp?.maxMessageSize || 65536, 65536);
-    const data = frame.jpeg(limit - 256);
-    if (!data) return;
-    this.lastFrame = frame.time;
+    // All fields including base64 are ASCII, so one character is one wire byte.
+    const budget = limit - JSON.stringify(event).length;
+    let composite;
+    if (item) {
+      try {
+        composite = composeFrame(fresh && frame.source, item, budget);
+      } catch {
+        this.player.fail();
+        return;
+      }
+    }
+    event.data = composite ? composite.data : frame.jpeg(budget);
+    if (!event.data || event.data.length > budget) return;
+    if (fresh) this.lastFrame = frame.time;
     this.lastSent = now;
     this.sending = true;
     try {
-      await session.send({event_type: "input.video.append", mime_type: "image/jpeg", data});
+      await session.send(event);
+      if (item) this.player.sent(item, composite.canvas);
     } finally {
       this.sending = false;
     }
@@ -139,17 +159,76 @@ export function connector(stream, audio, signal, onStatus = () => {}) {
 
 export class CallError extends Error {}
 
-export async function runCall({signal, connect, frame, onStatus, onCaption}) {
-  const video = new VideoSender();
+// The Google connection bypasses Python. Forward only diagnostics, never whole SDK events.
+async function report(event) {
+  try {
+    await fetch("/api/log", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(event), keepalive: true,
+    });
+  } catch {
+    // Diagnostics must not block media, cancel a tool, or detach the session.
+  }
+}
+
+async function dispatchTool(event, {buffer, player, onMemory, send}) {
+  const started = performance.now();
+  const words = event.arguments?.keywords;
+  const keywords = Array.isArray(words)
+    ? words.filter(w => typeof w === "string").slice(0, 12).map(w => w.slice(0, 64)) : [];
+  void report({event_type: "function_call", name: event.name, call_id: event.call_id, arguments: {keywords}});
+  const reply = await executeTool(event, buffer, player, onMemory);
+  let delivery = "send_failed";
+  try {
+    delivery = await send(reply);
+  } finally {
+    void report({...reply, delivery, elapsed_ms: Math.round(performance.now() - started)});
+  }
+}
+
+export async function runCall({
+  signal, connect, frame, onStatus, onCaption,
+  memory = {before: 8, after: 2}, onMemory = () => {}, onPlayback,
+}) {
+  const player = new MemoryPlayer(onPlayback);
+  const video = new VideoSender(player);
   const captions = new Captions();
+  const seen = new Set();
   let interactionId;
   connections: while (!signal.aborted) {
     onStatus(interactionId ? "reconnecting" : "connecting");
-    const {id, session, openAudio} = await connect(interactionId);
-    const cancel = () => void session.cancel().catch(() => session.detach());
-    if (signal.aborted) return cancel();
-    signal.addEventListener("abort", cancel, {once: true});
-    let sound, timer;
+    let connection;
+    try {
+      connection = await connect(interactionId);
+    } catch (error) {
+      void report({event_type: "connection", status: signal.aborted ? "closed" : "failed", transport: "unknown"});
+      throw error;
+    }
+    const {id, session, openAudio} = connection;
+    const transport = openAudio ? "WSS" : "WebRTC";
+    let exitStatus = "failed";
+    const buffer = new FrameBuffer(memory, performance.now());
+    let sound, timer, sampler, closed = false;
+    function close() {
+      if (closed) return;
+      closed = true;
+      clearInterval(sampler);
+      clearInterval(timer);
+      buffer.close();
+      player.close();
+      sound?.close();
+      signal.removeEventListener("abort", close);
+      if (signal.aborted) void session.cancel().catch(() => session.detach());
+      else session.detach();
+      void report({event_type: "connection", status: signal.aborted ? "closed" : exitStatus, transport});
+    }
+    async function send(reply) {
+      if (closed) return "skipped";
+      await session.send(reply);
+      return "sent";
+    }
+    if (signal.aborted) return close();
+    signal.addEventListener("abort", close, {once: true});
     try {
       if (openAudio) {
         try {
@@ -158,19 +237,28 @@ export async function runCall({signal, connect, frame, onStatus, onCaption}) {
           throw new CallError("已连接 Google，但无法启动音频。请重启本地服务并使用最新版 Chrome。");
         }
       }
-      if (signal.aborted) return;
+      if (closed) return sound?.close();
       onStatus("live");
+      void report({event_type: "connection", status: "connected", transport});
+      sampler = setInterval(() => buffer.sample(frame()), 1000);
       timer = setInterval(() => {
-        video.tick(session, frame()).catch(() => session.detach());
+        video.tick(session, frame()).catch(close);
       }, 200);
       for await (const event of session.receive()) {
-        if (signal.aborted) return;
+        if (closed) break;
+        if (event.event_type === "function_call") {
+          if (!event.call_id || seen.has(event.call_id)) continue;
+          seen.add(event.call_id);
+          void dispatchTool(event, {buffer, player, onMemory, send}).catch(close);
+          continue;
+        }
         if (event.event_type === "output.audio.append" && event.data) {
           sound?.play(event.data);
           continue;
         }
         if (event.event_type === "interaction.requires_reconnection") {
           interactionId = id;
+          exitStatus = "reconnecting";
           continue connections;
         }
         if (event.event_type === "error" || event.event_type === "interaction.failed") {
@@ -181,10 +269,7 @@ export async function runCall({signal, connect, frame, onStatus, onCaption}) {
       }
       if (!signal.aborted) throw new CallError("通话已断开，请重新选择视频源。");
     } finally {
-      clearInterval(timer);
-      sound?.close();
-      signal.removeEventListener("abort", cancel);
-      if (!signal.aborted) session.detach();
+      close();
     }
   }
 }

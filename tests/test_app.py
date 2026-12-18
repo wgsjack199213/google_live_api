@@ -11,6 +11,17 @@ from app import FILES, create_app, google_session, issue, main
 
 
 class PreviewConfig(TestCase):
+    def test_memory_window_at_startup(self):
+        with (patch("sys.argv", ["app.py", "--no-browser"]), patch("app.load_dotenv"),
+              patch("app.create_app") as create, patch("app.web.run_app"),
+              patch.dict(os.environ, MEMORY_BEFORE_SECONDS="10", MEMORY_AFTER_SECONDS="0")):
+            main()
+            self.assertEqual(create.call_args.kwargs.get("window"), {"before": 10, "after": 0})
+            for invalid in ("0", "-1", "13", "1.5"):
+                with self.subTest(invalid=invalid), patch.dict(os.environ, MEMORY_BEFORE_SECONDS=invalid), \
+                        patch("sys.stderr"), self.assertRaises(SystemExit):
+                    main()
+
     def test_preview_requires_a_valid_rtsp_url(self):
         with (
             patch("sys.argv", ["app.py", "--no-browser"]),
@@ -43,7 +54,16 @@ class Credentials(TestCase):
         with patch.object(httpx2.Client, "send", respond):
             self.assertEqual(google_session("offline-only", None),
                              {"interactionId": "test-live", "authToken": "auth_tokens/test"})
-        self.assertEqual(json.loads(requests[0].content), {"model": "gemini-live-duplex-1", "store": False})
+        body = json.loads(requests[0].content)
+        self.assertEqual(body["model"], "gemini-live-duplex-1")
+        self.assertIs(body["store"], False)
+        self.assertEqual([f["name"] for f in body.get("tools", [])], ["save_memory", "recall_memory"])
+        for tool in body["tools"]:
+            self.assertEqual(tool["type"], "function")
+            self.assertEqual(tool["parameters"]["required"], ["keywords"])
+            self.assertEqual(list(tool["parameters"]["properties"]), ["keywords"])
+        for term in ("明确", "LIVE", "MEMORY", "回放"):
+            self.assertIn(term, body["system_instruction"])
         self.assertIn("/v1beta/interactions/test-live", requests[1].url.path)
 
     def test_defaults_and_refresh(self):
@@ -52,9 +72,8 @@ class Credentials(TestCase):
         api.auth_tokens.create.return_value = SimpleNamespace(auth_token="short")
         self.assertEqual(issue(api), {"interactionId": "first", "authToken": "short"})
         issue(api, "first")
-        api.create.assert_called_once_with(
-            model="gemini-live-duplex-1", store=False, api_version="v1beta"
-        )
+        api.create.assert_called_once()
+        self.assertEqual(api.create.call_args.kwargs["api_version"], "v1beta")
         self.assertEqual(api.auth_tokens.create.call_count, 2)
         api.auth_tokens.create.assert_called_with("first", api_version="v1beta")
 
@@ -68,6 +87,25 @@ class LocalAPI(AioHTTPTestCase):
         origin = str(self.client.make_url("/")).rstrip("/")
         return await self.client.post("/api/" + path, json=body, headers={"Origin": origin})
 
+    async def test_tool_logs_allow_only_diagnostic_fields(self):
+        tool = {"name": "recall_memory", "call_id": "call_001"}
+        with self.assertLogs("duplex", level="INFO") as logs:
+            call = await self.post("log", event_type="function_call", **tool,
+                                   arguments={"keywords": ["钥匙", "rtsp://hidden@host"], "token": "hidden"})
+            self.assertEqual(call.status, 204)
+            result = await self.post("log", event_type="function_result", **tool, delivery="sent",
+                                     elapsed_ms=9800, is_error=False, authToken="hidden",
+                                     result={"status": "completed", "frames_sent": 10, "total_frames": 10,
+                                             "memory_id": "abc", "data": "hidden"})
+            self.assertEqual(result.status, 204)
+        text = "\n".join(logs.output)
+        for field in ("function_call", "call_001", "recall_memory", "钥匙", "function_result",
+                      "sent", "9800", "completed", "frames_sent", "abc"):
+            self.assertIn(field, text)
+        self.assertNotIn("hidden", text)
+        self.assertEqual((await self.post("log", event_type="output.audio.append")).status, 400)
+        self.assertEqual((await self.client.post("/api/log", json={})).status, 403)
+
     async def test_page_and_local_assets(self):
         for path in ["/", *("/" + name for name in FILES)]:
             response = await self.client.get(path)
@@ -76,7 +114,7 @@ class LocalAPI(AioHTTPTestCase):
                 self.assertEqual(response.content_type, "text/javascript")
             self.assertTrue(await response.read())
         config = await (await self.client.get("/api/config")).json()
-        self.assertEqual(config, {"rtsp": False, "configured": True})
+        self.assertEqual(config, {"rtsp": False, "configured": True, "memory": {"before": 8, "after": 2}})
         self.provider.assert_not_called()
 
     async def test_local_only(self):
@@ -85,6 +123,21 @@ class LocalAPI(AioHTTPTestCase):
         denied = await self.client.post("/api/session", headers={"Origin": "https://example.org"})
         self.assertEqual(denied.status, 403)
         self.provider.assert_not_called()
+
+    async def test_connection_logs_exclude_credentials_and_exception_text(self):
+        with self.assertLogs("duplex", level="INFO") as logs:
+            await self.post("session")
+            await self.post("reconnect", interactionId="one")
+            self.provider.side_effect = RuntimeError("sensitive")
+            await self.post("session")
+            result = await self.post("log", event_type="connection", status="connected",
+                                     transport="WebRTC", authToken="sensitive")
+            self.assertEqual(result.status, 204)
+        text = "\n".join(logs.output)
+        for term in ("session.created", "session.refreshed", "session.failed", "connected", "WebRTC"):
+            self.assertIn(term, text)
+        self.assertNotIn("short", text)
+        self.assertNotIn("sensitive", text)
 
     async def test_reconnect_only_current(self):
         result = await self.post("session")
