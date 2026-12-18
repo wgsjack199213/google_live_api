@@ -72,6 +72,28 @@
         </button>
       </div>
       <p class="mic">音频输入 <strong id="mic">Mac 麦克风 · 未开启</strong></p>
+      <label class="voice">声音
+        <select id="voice">
+          <optgroup label="客服">
+            <option value="Fola" selected>Fola · 清晰友好</option>
+            <option value="Daro">Daro · 自信清晰</option>
+            <option value="Milo">Milo · 亲近</option>
+            <option value="Hali">Hali · 平静安抚</option>
+          </optgroup>
+          <optgroup label="礼宾">
+            <option value="Lora">Lora · 清晰友好</option>
+            <option value="Cleo">Cleo · 温暖</option>
+            <option value="Finn">Finn · 随和</option>
+            <option value="Arlo">Arlo · 自信清晰</option>
+          </optgroup>
+          <optgroup label="数字助手">
+            <option value="Gero">Gero · 清晰友好</option>
+            <option value="Tari">Tari · 自信清晰</option>
+            <option value="Neno">Neno · 低沉柔和</option>
+            <option value="Olin">Olin · 轻而清楚</option>
+          </optgroup>
+        </select>
+      </label>
       <div class="transcript">
         <h2>实时字幕 <small>最近 5 轮</small></h2>
         <div id="captions" role="log" aria-label="对话历史" tabindex="0"></div>

@@ -56,6 +56,8 @@ class Credentials(TestCase):
                              {"interactionId": "test-live", "authToken": "auth_tokens/test"})
         body = json.loads(requests[0].content)
         self.assertEqual(body["model"], "gemini-live-duplex-1")
+        self.assertEqual(body["generation_config"]["speech_config"],
+                         [{"voice": "Fola", "language": "en-US"}])
         self.assertIs(body["store"], False)
         self.assertEqual([f["name"] for f in body.get("tools", [])], ["save_memory", "recall_memory"])
         for tool in body["tools"]:
@@ -74,7 +76,12 @@ class Credentials(TestCase):
         issue(api, "first")
         api.create.assert_called_once()
         self.assertEqual(api.create.call_args.kwargs["api_version"], "v1beta")
-        self.assertEqual(api.auth_tokens.create.call_count, 2)
+        self.assertEqual(api.create.call_args.kwargs["generation_config"],
+                         {"speech_config": [{"voice": "Fola", "language": "en-US"}]})
+        issue(api, voice="Lora")
+        self.assertEqual(api.create.call_args.kwargs["generation_config"]["speech_config"],
+                         [{"voice": "Lora", "language": "en-US"}])
+        self.assertEqual(api.auth_tokens.create.call_count, 3)
         api.auth_tokens.create.assert_called_with("first", api_version="v1beta")
 
 
@@ -147,6 +154,16 @@ class LocalAPI(AioHTTPTestCase):
         self.assertEqual((await self.post("reconnect", interactionId="one")).status, 200)
         self.provider.assert_called_with("one")
 
+    async def test_voice_is_chosen_only_for_a_new_call(self):
+        rejected = await self.post("session", voice="Kore")
+        self.assertEqual(rejected.status, 400)
+        self.provider.assert_not_called()
+        chosen = await self.post("session", voice="Lora")
+        self.assertEqual(chosen.status, 200)
+        self.provider.assert_called_with(None, "Lora")
+        await self.post("reconnect", interactionId="one")
+        self.provider.assert_called_with("one")
+
     async def test_no_secrets_in_errors(self):
         self.provider.side_effect = RuntimeError("sensitive")
         result = await self.post("session")
@@ -164,7 +181,7 @@ class LocalAPI(AioHTTPTestCase):
                                 "message": "sensitive"}},
             )
 
-        self.provider.side_effect = lambda target: google_session("offline-only", target)
+        self.provider.side_effect = lambda target, voice="Fola": google_session("offline-only", target, voice)
         with patch.object(httpx2.Client, "send", limited), patch("time.sleep") as sleep:
             response = await self.post("session")
         self.assertEqual(len(requests), 1)

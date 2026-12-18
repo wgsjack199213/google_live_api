@@ -5,6 +5,41 @@ import {parseHTML} from "linkedom";
 import {mount} from "../web/main.mjs";
 import {CallError} from "../web/live.mjs";
 
+test("voice menu defaults to Fola and stays fixed during a call", async () => {
+  const {document} = parseHTML(await readFile("web/index.html", "utf8"));
+  const get = id => document.getElementById(id);
+  let call;
+  const close = mount(document, {configured: true, rtsp: true}, {
+    draw: image => image && {time: performance.now()},
+    camera: (_, show) => show("camera"),
+    microphone: async () => ({getAudioTracks: () => [{enabled: true}]}),
+    run: async args => {
+      call = args;
+      args.onStatus("live");
+      await new Promise(resolve => args.signal.addEventListener("abort", resolve));
+    },
+  });
+  try {
+    const voice = get("voice");
+    assert.deepEqual([...voice.options].map(option => option.value), [
+      "Fola", "Daro", "Milo", "Hali", "Lora", "Cleo", "Finn", "Arlo", "Gero", "Tari", "Neno", "Olin",
+    ]);
+    assert.equal(voice.value, "Fola");
+    assert.equal(voice.disabled, false);
+    Object.defineProperty(voice, "value", {configurable: true, get: () => "Lora"});
+    get("camera").click();
+    get("start").click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(call.voice, "Lora");
+    assert.equal(voice.disabled, true);
+    close();
+    assert.equal(voice.disabled, false);
+    assert.equal(voice.value, "Lora");
+  } finally {
+    close();
+  }
+});
+
 test("memory notice, configured window and playback are separate from camera capture", async () => {
   const {document} = parseHTML(await readFile("web/index.html", "utf8"));
   const get = id => document.getElementById(id);

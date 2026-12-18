@@ -68,6 +68,7 @@ export function mount(doc, config, devices = {}) {
     get("mute").setAttribute("aria-pressed", String(!!muted));
     get("mute").querySelector("span").textContent = muted ? "取消静音" : "静音";
     get("mic").textContent = `Mac 麦克风 · ${mic ? muted ? "已静音" : "已开启" : "未开启"}`;
+    get("voice").disabled = calling;
     get("stop").disabled = !source;
     get("stop").classList.toggle("hangup", calling);
     get("stop").querySelector("span").textContent = calling ? "挂断" : "停止预览";
@@ -186,9 +187,10 @@ export function mount(doc, config, devices = {}) {
         if (next === "live") started ??= performance.now();
         render();
       };
+      const voice = get("voice").value;
       await (devices.run ?? runCall)({
-        signal,
-        connect: connector(stream, audio, signal, onStatus),
+        signal, voice,
+        connect: connector(stream, audio, signal, onStatus, voice),
         frame: () => latest,
         memory: config.memory,
         onPlayback(canvas) {

@@ -78,12 +78,12 @@ export class VideoSender {
   }
 }
 
-async function credentials(interactionId, signal) {
+async function credentials(interactionId, signal, voice) {
   try {
     const response = await fetch(interactionId ? "/api/reconnect" : "/api/session", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({interactionId}),
+      body: JSON.stringify(interactionId ? {interactionId} : {voice}),
       signal: AbortSignal.any([signal, AbortSignal.timeout(35000)]),
     });
     const result = await response.json();
@@ -125,10 +125,10 @@ async function connectSocket(client, id, signal) {
   }
 }
 
-export function connector(stream, audio, signal, onStatus = () => {}) {
+export function connector(stream, audio, signal, onStatus = () => {}, voice = "Fola") {
   let useSocket = false;
   return async interactionId => {
-    const {interactionId: id, authToken} = await credentials(interactionId, signal);
+    const {interactionId: id, authToken} = await credentials(interactionId, signal, voice);
     signal.throwIfAborted();
     const client = new GoogleGenAI({apiKey: authToken, apiVersion: "v1beta"});
     if (!useSocket) {

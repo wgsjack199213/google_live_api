@@ -125,6 +125,7 @@ test("bundled Google SDK negotiates the WebRTC endpoint and sends video on event
   try {
     assert.ok(audio.play.mock.callCount() > 0);
     assert.equal(requests[0][0], "/api/session");
+    assert.deepEqual(requests[0][1], {voice: "Fola"});
     assert.match(requests[1][0], /\/v1beta\/interactions\/local-test:webrtc/);
     assert.deepEqual(requests[1][1], {offer_sdp: "offline-offer"});
     await new VideoSender().tick(session, {time: 0, jpeg: () => "demo"}, 0);

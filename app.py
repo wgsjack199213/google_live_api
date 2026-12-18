@@ -37,6 +37,11 @@ MEMORY_INSTRUCTION = (
     "等回放 completed 后再根据看到的画面回答。partial 表示保存不完整，"
     "未命中、中断、失败或看不清时如实说明，不要猜测。"
 )
+VOICES = {
+    "Fola", "Daro", "Milo", "Hali",
+    "Lora", "Cleo", "Finn", "Arlo",
+    "Gero", "Tari", "Neno", "Olin",
+}
 MEMORY_TOOLS = [
     {
         "type": "function", "name": name, "description": description,
@@ -52,21 +57,22 @@ MEMORY_TOOLS = [
 ]
 
 
-def issue(api, interaction_id=None):
+def issue(api, interaction_id=None, voice="Fola"):
     if interaction_id is None:
         interaction_id = api.create(
             model="gemini-live-duplex-1", store=False, api_version="v1beta",
             tools=MEMORY_TOOLS, system_instruction=MEMORY_INSTRUCTION,
+            generation_config={"speech_config": [{"voice": voice, "language": "en-US"}]},
         ).id
     token = api.auth_tokens.create(interaction_id, api_version="v1beta")
     return {"interactionId": interaction_id, "authToken": token.auth_token}
 
 
-def google_session(key, interaction_id):
+def google_session(key, interaction_id, voice="Fola"):
     # The SDK can otherwise sleep for the full Retry-After while the mic is open.
     options = {"api_version": "v1beta", "timeout": 15000, "retry_options": {"attempts": 1}}
     with genai.Client(api_key=key, http_options=options) as client:
-        return issue(client.interactions, interaction_id)
+        return issue(client.interactions, interaction_id, voice)
 
 
 @web.middleware
@@ -106,21 +112,32 @@ def create_app(provider, source, *, window=None, memory_root=ROOT / "memories"):
         if busy.locked():
             return web.json_response({"error": "正在建立连接，请稍后重试。"}, status=409)
         async with busy:
+            body = await request.json() if request.body_exists else {}
+            if not isinstance(body, dict):
+                return web.json_response({"error": "请求无效。"}, status=400)
             target = None
+            voice = None
             if request.path == "/api/reconnect":
-                body = await request.json()
-                if not current_id or not isinstance(body, dict) or body.get("interactionId") != current_id:
+                if not current_id or body.get("interactionId") != current_id:
                     return web.json_response({"error": "原通话已不可用，请重新开始。"}, status=409)
                 target = current_id
+            else:
+                voice = body.get("voice", "Fola")
+                if voice not in VOICES:
+                    return web.json_response({"error": "不支持的声音。"}, status=400)
             try:
-                result = await asyncio.to_thread(provider, target)
+                result = await asyncio.to_thread(provider, target) if target else \
+                    await asyncio.to_thread(provider, None, voice)
             except Exception as exc:
                 status = getattr(exc, "status_code", None)
                 LOG.info("session.failed refresh=%s status=%s", bool(target), status if isinstance(status, int) else "unknown")
                 message = GOOGLE_ERRORS.get(status, "无法连接 Gemini，请检查网络、API Key 和模型权限。")
                 return web.json_response({"error": message}, status=429 if status == 429 else 502)
             current_id = result["interactionId"]
-            LOG.info("session.%s", "refreshed" if target else "created")
+            if target:
+                LOG.info("session.refreshed")
+            else:
+                LOG.info("session.created voice=%s", voice)
             return web.json_response(result)
 
     register_memory(app, memory_root, window)

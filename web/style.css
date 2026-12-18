@@ -71,7 +71,15 @@ h2 { margin: 0 0 16px; font-size: 16px; font-weight: 600; justify-content: space
 .choices button[aria-pressed=true]::after { background: var(--accent); border-color: var(--accent); box-shadow: inset 0 0 0 3px #222f26 }
 .choices svg { width: 24px; stroke-width: 1.5 }
 small { display: block; color: var(--muted); font-weight: 400; font-size: 12px }
-.mic { margin: 20px 0 25px; justify-content: space-between; gap: 10px }
+.mic { margin: 20px 0 12px; justify-content: space-between; gap: 10px }
+.voice { display: flex; align-items: center; margin: 0 0 22px; justify-content: space-between; gap: 12px; color: inherit }
+.voice select {
+  flex: 1; min-width: 0; max-width: 190px; min-height: 36px; padding: 0 8px;
+  font: inherit; font-size: 13px; color: inherit; background: #23292b;
+  border: 1px solid #373e40; border-radius: 10px;
+}
+.voice select:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px }
+.voice select:disabled { opacity: .5 }
 strong { font-weight: 500; color: #d3dada }
 .transcript {
   border-top: 1px solid var(--edge); padding-top: 23px;
@@ -92,7 +100,8 @@ footer { padding-bottom: 36px; text-align: center }
   aside { padding: 20px }
   .transcript { padding-top: 16px; flex: none }
   #captions { height: clamp(160px, 30vh, 300px) }
-  .mic { margin: 16px 0 }
+  .mic { margin: 16px 0 10px }
+  .voice { margin-bottom: 16px }
 }
 @media (max-width: 560px) {
   .model { display: none }
