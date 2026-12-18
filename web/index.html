@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#101315">
+  <title>Duplex · 实时对话</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <svg viewBox="0 0 36 36" aria-hidden="true"><path d="M3 15v6m6-13v20m6-24v28m6-20v12m6-16v20m6-13v6"/></svg>
+      Duplex
+    </div>
+    <span class="model">Gemini Live Duplex 1</span>
+    <span id="config">正在检查配置…</span>
+  </header>
+
+  <main>
+    <section class="studio" aria-label="通话">
+      <div class="screen">
+        <canvas id="video" hidden aria-label="摄像头画面"></canvas>
+        <div id="empty">
+          <svg id="wave" viewBox="0 0 800 200" preserveAspectRatio="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="light">
+                <stop stop-color="#79dec0" stop-opacity="0"/>
+                <stop offset=".3" stop-color="#66d4bd"/>
+                <stop offset=".6" stop-color="#c8ff9e"/>
+                <stop offset="1" stop-color="#87d8cb" stop-opacity="0"/>
+              </linearGradient>
+            </defs>
+          </svg>
+          <h1 id="prompt">选择视频源，开始预览</h1>
+          <p id="detail">预览仅在本机显示，不会开启麦克风</p>
+        </div>
+        <div class="osd">
+          <span id="status" role="status">待机</span>
+          <time id="clock">00:00</time>
+        </div>
+        <span id="source" hidden></span>
+      </div>
+      <div class="controls">
+        <button id="mute" disabled aria-pressed="false">
+          <svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6"/><path class="slash" d="M2 2l20 20"/></svg>
+          <span>静音</span>
+        </button>
+        <button id="start" disabled>
+          <svg viewBox="0 0 24 24"><path d="M7 3H4Q2 3 3 7q3 11 14 14 4 1 4-1v-4l-5-2-2 2q-4-2-6-6l2-2Z"/></svg>
+          开始通话
+        </button>
+        <button id="stop" disabled>
+          <svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3"/></svg>
+          <span>停止预览</span>
+        </button>
+      </div>
+    </section>
+
+    <aside>
+      <h2>视频源</h2>
+      <div class="choices">
+        <button id="camera" disabled aria-pressed="false">
+          <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="13" rx="2"/><path d="M2 20h20M12 7h.01"/></svg>
+          <span>MacBook <small>内置摄像头</small></span>
+        </button>
+        <button id="rtsp" disabled aria-pressed="false">
+          <svg viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-4v12l-6-4z"/></svg>
+          <span>RTSP <small id="rtspLabel">网络摄像头</small></span>
+        </button>
+      </div>
+      <p class="mic">音频输入 <strong id="mic">Mac 麦克风 · 未开启</strong></p>
+      <div class="transcript">
+        <h2>实时字幕 <small>最近 5 轮</small></h2>
+        <div id="captions" role="log" aria-label="对话历史" tabindex="0"></div>
+        <p>通话时显示双方字幕，挂断后清空。</p>
+      </div>
+    </aside>
+  </main>
+  <footer>
+    <p id="message" role="alert"></p>
+    <p>开始通话后，麦克风声音和所选画面将发送给 Google。请先征得现场人员同意。</p>
+  </footer>
+  <audio id="audio" autoplay></audio>
+  <script type="module">
+    import {mount} from "./main.mjs";
+    try {
+      const response = await fetch("/api/config");
+      const close = mount(document, await response.json());
+      window.addEventListener("pagehide", () => close());
+    } catch {
+      document.getElementById("config").textContent = "服务不可用，请重启本地应用";
+    }
+  </script>
+</body>
+</html>
